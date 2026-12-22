@@ -43,6 +43,34 @@ Outbox events use `inventory.reservation.held`, `confirmed`, `released`, and `ex
 
 SQLite serializes writes across products, which makes this version suitable for local correctness testing. A multi-host deployment and festival-scale performance need their own database design and load test.
 
+## Checkout and mock payments
+
+Run checkout in a second terminal while inventory is running. Give both processes the same inventory token. The checkout token protects the order API and the webhook secret authenticates the mock provider.
+
+```powershell
+$env:BLINKUT_INVENTORY_TOKEN = '<same value as the inventory process>'
+$env:BLINKUT_CHECKOUT_TOKEN = [guid]::NewGuid().ToString()
+$env:BLINKUT_WEBHOOK_SECRET = [guid]::NewGuid().ToString()
+node checkout-server.js
+```
+
+Checkout listens on loopback port 3001 and persists orders in `checkout.sqlite`. Override these defaults with `CHECKOUT_PORT` and `BLINKUT_CHECKOUT_DB_PATH`. Set `BLINKUT_INVENTORY_URL` if inventory uses a different loopback port.
+
+| Method and route | Behavior |
+| --- | --- |
+| POST `/api/checkout` | Requires `Authorization: Bearer <checkout token>`, `Idempotency-Key`, and JSON `{"reservation_id":"..."}`. Returns 201 with `id` and `status` on creation. The same key and reservation return the same order with its current status and HTTP 200. Conflicting reuse of a key or reservation returns 409. |
+| GET `/api/orders/:id` | Requires the checkout bearer token. Returns the order ID and status. |
+| POST `/api/payments/webhook` | Accepts JSON `{"order_id":"...","status":"succeeded"}` or `"failed"` with a valid `X-Signature`. |
+
+The mock outcome is selected when an order is created. Set `BLINKUT_MOCK_OUTCOME` to `succeeded` (default), `failed`, or `timeout`. The timeout option simulates a provider that sends no webhook. Set `BLINKUT_MOCK_DELAY_MS` to change the default 750 ms delay and `BLINKUT_CHECKOUT_TIMEOUT_MS` to change the default 30-second deadline. Checkout also caps the deadline at the reservation expiry.
+
+The signature format is `t=<unix seconds>,v1=<hex HMAC-SHA256>` over the timestamp, a period, and the raw request body. The server rejects a mismatch or a timestamp outside a five-minute window. Supply the evaluator's designated secret through `BLINKUT_WEBHOOK_SECRET` when wiring an evaluation deployment.
+
+The first accepted payment result before the deadline moves the order from `PENDING` into durable `CONFIRMING` or `RELEASING` work. Timeout also enters `RELEASING`. A worker retries the corresponding idempotent inventory operation and then records `CONFIRMED`, `FAILED`, or `TIMED_OUT`. Duplicate or late webhooks cannot reopen an order. The mock moves no funds. This local slice uses a shared service token and does not implement end-user order ownership.
+
+The checkout integration tests run both services on loopback and cover successful, failed, and timed-out payments, concurrent duplicate checkout, signature verification, late webhook delivery, and restart recovery.
+
+
 ## AI usage log
 
-Codex implemented this first inventory slice and authored and ran its integration tests. Public framework repositories were consulted as references. The implementation was written for Blinkut.
+Codex implemented the inventory and checkout slices and authored and ran their integration tests. Public framework repositories were consulted as references. The implementation was written for Blinkut.

@@ -81,6 +81,8 @@ export function openInventory(path, ttlMs) {
   }
 
   return {
+    get: id => find.get(id),
+
     reserve({ store_id, product_id, qty }) {
       return transaction(() => {
         if (decrement.run(qty, store_id, product_id, qty).changes === 0) return null;

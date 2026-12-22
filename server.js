@@ -1,43 +1,17 @@
-import { timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { openInventory } from './inventory.js';
 
-class RequestError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
+import { bearerMatches, parseJson, readBody, RequestError, send, sendError } from './http.js';
 
 async function readReservation(req) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-    size += chunk.length;
-    if (size > 4096) {
-      req.resume();
-      throw new RequestError(413, 'Request body too large');
-    }
-    chunks.push(chunk);
-  }
-  let input;
-  try {
-    input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  } catch {
-    throw new RequestError(400, 'Expected a JSON object');
-  }
+  const input = parseJson(await readBody(req));
   const { store_id, product_id, qty } = input ?? {};
   const validId = value => typeof value === 'string' && value.trim() && value.length <= 128;
   if (!validId(store_id) || !validId(product_id) || !Number.isSafeInteger(qty) || qty < 1) {
     throw new RequestError(400, 'Provide store_id, product_id and a positive integer qty');
   }
   return { store_id, product_id, qty };
-}
-
-function send(res, status, body, headers = {}) {
-  res.writeHead(status, { 'content-type': 'application/json', ...headers });
-  res.end(JSON.stringify(body));
 }
 
 export function createInventoryServer({ path, token, ttlMs = 300_000, sweepMs = 1000 }) {
@@ -50,8 +24,7 @@ export function createInventoryServer({ path, token, ttlMs = 300_000, sweepMs = 
     try {
       if (req.method === 'GET' && req.url === '/health') return send(res, 200, { status: 'ok' });
 
-      const supplied = Buffer.from(req.headers.authorization ?? '');
-      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+      if (!bearerMatches(req, expected)) {
         return send(res, 401, { error: 'Unauthorized' }, { 'www-authenticate': 'Bearer' });
       }
 
@@ -59,6 +32,13 @@ export function createInventoryServer({ path, token, ttlMs = 300_000, sweepMs = 
         const reservation = inventory.reserve(await readReservation(req));
         if (!reservation) return send(res, 409, { error: 'Sold out' });
         return send(res, 201, { reservation_id: reservation.id });
+      }
+
+      const lookup = /^\/internal\/reservations\/([0-9a-f-]{36})$/.exec(req.url);
+      if (req.method === 'GET' && lookup) {
+        const reservation = inventory.get(lookup[1]);
+        if (!reservation) return send(res, 404, { error: 'Unknown reservation' });
+        return send(res, 200, { status: reservation.status, expires_at: reservation.expires_at });
       }
 
       const action = /^\/internal\/reservations\/([0-9a-f-]{36})\/(confirm|release)$/.exec(req.url);
@@ -72,12 +52,7 @@ export function createInventoryServer({ path, token, ttlMs = 300_000, sweepMs = 
       }
       return send(res, 404, { error: 'Not found' });
     } catch (error) {
-      if (error instanceof RequestError) return send(res, error.status, { error: error.message });
-      if (error.errcode === 5) {
-        return send(res, 429, { error: 'Inventory busy' }, { 'retry-after': '1' });
-      }
-      console.error(error);
-      return send(res, 500, { error: 'Inventory request failed' });
+      return sendError(res, error);
     }
   });
 
