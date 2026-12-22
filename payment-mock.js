@@ -20,7 +20,7 @@ export function deliverMockPayment(url, secret, payment, signal) {
   const body = JSON.stringify({ order_id: payment.id, status: payment.mock_result });
   return fetch(new URL('/api/payments/webhook', url), {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-signature': signPayment(secret, body) },
+    headers: { 'content-type': 'application/json', 'x-signature': signPayment(secret, body), 'x-request-id': payment.id },
     body,
     signal
   });

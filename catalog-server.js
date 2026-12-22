@@ -1,3 +1,4 @@
+import { trace } from './telemetry.js';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { consumeCatalog, openCatalog } from './catalog.js';
@@ -7,6 +8,7 @@ import { send, sendError } from './http.js';
 export function createCatalogServer({ path, broker, stream = inventoryStream, pollMs = 200 }) {
   const catalog = openCatalog(path, stream);
   const server = createServer((req, res) => {
+    trace(req, res, 'catalog', 'GET /api/stores/:storeId/products');
     try {
       const match = /^\/api\/stores\/([^/?]+)\/products(?:\?.*)?$/.exec(req.url);
       if (req.method !== 'GET' || !match) return send(res, 404, { error: 'Not found' });

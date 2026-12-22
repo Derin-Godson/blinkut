@@ -24,6 +24,10 @@ export function openInventory(path, ttlMs) {
       expires_at INTEGER NOT NULL,
       FOREIGN KEY (store_id, product_id) REFERENCES stock (store_id, product_id)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS reservation_owners (
+      reservation_id TEXT PRIMARY KEY REFERENCES reservations(id),
+      user_id TEXT NOT NULL
+    ) STRICT;
     CREATE INDEX IF NOT EXISTS reservation_expiry
       ON reservations (expires_at, id) WHERE status = 'HELD';
 
@@ -46,6 +50,8 @@ export function openInventory(path, ttlMs) {
     INSERT INTO reservations VALUES (?, ?, ?, ?, 'HELD', ?) RETURNING *
   `);
   const find = db.prepare('SELECT * FROM reservations WHERE id = ?');
+  const owner = db.prepare('SELECT user_id FROM reservation_owners WHERE reservation_id = ?');
+  const assignOwner = db.prepare('INSERT INTO reservation_owners VALUES (?, ?)');
   const update = db.prepare('UPDATE reservations SET status = ? WHERE id = ?');
   const due = db.prepare(`
     SELECT * FROM reservations WHERE status = 'HELD' AND expires_at <= ?
@@ -96,6 +102,7 @@ export function openInventory(path, ttlMs) {
 
   return {
     get: id => find.get(id),
+    owner: id => owner.get(id)?.user_id,
     outboxAfter: sequence => outboxRows.all(sequence),
     outboxEventId: sequence => outboxEntry.get(sequence)?.event_id,
 
@@ -115,10 +122,11 @@ export function openInventory(path, ttlMs) {
       });
     },
 
-    reserve({ store_id, product_id, qty }) {
+    reserve({ store_id, product_id, qty }, userId) {
       return transaction(() => {
         if (decrement.run(qty, store_id, product_id, qty).changes === 0) return null;
         const reservation = insert.get(randomUUID(), store_id, product_id, qty, Date.now() + ttlMs);
+        if (userId) assignOwner.run(reservation.id, userId);
         record(reservation);
         return reservation;
       });

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Blinkut operations</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui,sans-serif; background: #10141a; color: #edf2f7 }
+  body { margin: 6vh auto; padding: 0 20px; max-width: 880px }
+  h1 { font-size: clamp(2rem,6vw,3.5rem); letter-spacing: -.04em }
+  p { color: #aebcce }
+  table { width: 100%; border-collapse: collapse; background: #1b2330 }
+  th, td { text-align: left; padding: 12px; border-bottom: 1px solid #364255 }
+  th { color: #93e7be }
+  .table { overflow: auto }
+</style>
+<h1>Blinkut operations</h1>
+<p id="summary" role="status">Loading metrics…</p>
+<div class="table"><table>
+<thead><tr><th>Route</th><th>Status</th><th>Requests</th><th>Avg. duration</th></tr></thead>
+<tbody id="routes"></tbody>
+</table></div>
+<script>
+  const summary = document.querySelector('#summary');
+  const routes = document.querySelector('#routes');
+  async function refresh() {
+    try {
+      const response = await fetch('/ops/metrics');
+      if (!response.ok) throw new Error('Metrics unavailable');
+      const { counts, uptime_seconds } = await response.json();
+      const requests = counts.reduce((sum, row) => sum + row.requests, 0);
+      const errors = counts.reduce((sum, row) => sum + (row.status >= 400 ? row.requests : 0), 0);
+      summary.textContent = (requests / Math.max(uptime_seconds, 1)).toFixed(1)
+        + ' requests/sec · ' + ((100 * errors) / Math.max(requests, 1)).toFixed(1) + '% errors since startup';
+      routes.replaceChildren(...counts.map(row => {
+        const tr = document.createElement('tr');
+        for (const value of [row.route, row.status, row.requests,
+          (row.duration_ms / row.requests).toFixed(1) + ' ms']) {
+          const td = document.createElement('td');
+          td.textContent = value;
+          tr.append(td);
+        }
+        return tr;
+      }));
+    } catch {
+      summary.textContent = 'Metrics unavailable';
+    }
+  }
+  refresh();
+  setInterval(refresh, 3000);
+</script>
+</html>

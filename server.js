@@ -1,3 +1,4 @@
+import { trace } from './telemetry.js';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { openInventory } from './inventory.js';
@@ -21,6 +22,7 @@ export function createInventoryServer({ path, token, ttlMs = 300_000, sweepMs = 
   const expected = Buffer.from('Bearer ' + token);
   const inventory = openInventory(path, ttlMs);
   const server = createServer(async (req, res) => {
+    trace(req, res, 'inventory', req.method + ' ' + (req.url.startsWith('/internal/') ? '/internal/inventory' : '/public/inventory'));
     try {
       if (req.method === 'GET' && req.url === '/health') return send(res, 200, { status: 'ok' });
 
@@ -29,16 +31,31 @@ export function createInventoryServer({ path, token, ttlMs = 300_000, sweepMs = 
       }
 
       if (req.method === 'POST' && req.url === '/api/cart/reserve') {
-        const reservation = inventory.reserve(await readReservation(req));
+        const reservation = inventory.reserve(await readReservation(req), req.headers['x-blinkut-user']);
         if (!reservation) return send(res, 409, { error: 'Sold out' });
         return send(res, 201, { reservation_id: reservation.id });
+      }
+
+      if (req.method === 'POST' && req.url === '/internal/stock') {
+        const { store_id, product_id, stock } = parseJson(await readBody(req)) ?? {};
+        if (typeof store_id !== 'string' || typeof product_id !== 'string'
+            || !Number.isSafeInteger(stock) || stock < 0) throw new RequestError(400, 'Invalid stock');
+        try {
+          inventory.seed(store_id, product_id, stock);
+        } catch (error) {
+          if (error.errcode === 1555 || error.errcode === 2067) {
+            throw new RequestError(409, 'Stock already seeded');
+          }
+          throw error;
+        }
+        return send(res, 201, { seeded: true });
       }
 
       const lookup = /^\/internal\/reservations\/([0-9a-f-]{36})$/.exec(req.url);
       if (req.method === 'GET' && lookup) {
         const reservation = inventory.get(lookup[1]);
         if (!reservation) return send(res, 404, { error: 'Unknown reservation' });
-        return send(res, 200, { status: reservation.status, expires_at: reservation.expires_at });
+        return send(res, 200, { status: reservation.status, expires_at: reservation.expires_at, user_id: inventory.owner(lookup[1]) });
       }
 
       const action = /^\/internal\/reservations\/([0-9a-f-]{36})\/(confirm|release)$/.exec(req.url);
