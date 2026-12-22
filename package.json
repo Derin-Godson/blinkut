@@ -1,5 +1,5 @@
 {
-  "name": "blinkut-inventory",
+  "name": "blinkut",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -7,8 +7,14 @@
     "node": ">=22.16.0"
   },
   "scripts": {
-    "start": "node server.js",
-    "test": "node --test"
+    "start": "node app.js",
+    "start:inventory": "node server.js",
+    "start:checkout": "node checkout-server.js",
+    "start:catalog": "node catalog-server.js",
+    "start:publisher": "node publisher.js",
+    "start:gateway": "node gateway.js",
+    "test": "node --test",
+    "test:redis": "node --test catalog.test.js"
   },
   "dependencies": {
     "redis": "^5.12.5"
