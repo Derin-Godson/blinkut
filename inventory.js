@@ -51,6 +51,17 @@ export function openInventory(path, ttlMs) {
     SELECT * FROM reservations WHERE status = 'HELD' AND expires_at <= ?
     ORDER BY expires_at, id LIMIT 100
   `);
+  const available = db.prepare('SELECT available FROM stock WHERE store_id = ? AND product_id = ?');
+  const addStock = db.prepare('INSERT INTO stock (store_id, product_id, available) VALUES (?, ?, ?)');
+  const unseeded = db.prepare(`
+    SELECT s.* FROM stock s WHERE NOT EXISTS (
+      SELECT 1 FROM outbox o WHERE o.type = 'inventory.stock.seeded'
+        AND json_extract(o.payload, '$.store_id') = s.store_id
+        AND json_extract(o.payload, '$.product_id') = s.product_id
+    )
+  `);
+  const outboxRows = db.prepare('SELECT * FROM outbox WHERE sequence > ? ORDER BY sequence LIMIT 100');
+  const outboxEntry = db.prepare('SELECT event_id FROM outbox WHERE sequence = ?');
   const outbox = db.prepare('INSERT INTO outbox (event_id, type, payload) VALUES (?, ?, ?)');
 
   function transaction(work) {
@@ -67,7 +78,10 @@ export function openInventory(path, ttlMs) {
 
   function record(reservation) {
     outbox.run(randomUUID(), 'inventory.reservation.' + reservation.status.toLowerCase(),
-      JSON.stringify(reservation));
+      JSON.stringify({
+        ...reservation,
+        available: available.get(reservation.store_id, reservation.product_id).available
+      }));
   }
 
   function transition(reservation, status) {
@@ -82,6 +96,24 @@ export function openInventory(path, ttlMs) {
 
   return {
     get: id => find.get(id),
+    outboxAfter: sequence => outboxRows.all(sequence),
+    outboxEventId: sequence => outboxEntry.get(sequence)?.event_id,
+
+    seed(store_id, product_id, quantity) {
+      transaction(() => {
+        addStock.run(store_id, product_id, quantity);
+        outbox.run(randomUUID(), 'inventory.stock.seeded',
+          JSON.stringify({ store_id, product_id, available: quantity }));
+      });
+    },
+
+    backfillStock() {
+      transaction(() => {
+        for (const row of unseeded.all()) {
+          outbox.run(randomUUID(), 'inventory.stock.seeded', JSON.stringify(row));
+        }
+      });
+    },
 
     reserve({ store_id, product_id, qty }) {
       return transaction(() => {

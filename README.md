@@ -1,6 +1,6 @@
 # Blinkut inventory
 
-This first slice covers inventory reservation, confirmation, release, and expiry. The HTTP service uses Node.js 22.16+ and SQLite in WAL mode. It has no package dependencies. It runs locally with a database file shared by processes on the same host. The project-wide evaluator setup endpoint, client auth, deployment and published events belong to later slices.
+Blinkut currently includes inventory, checkout, and an event-driven catalog. The services use Node.js 22.16+ and SQLite in WAL mode. The publisher and catalog use Redis Streams. This version targets same-host development.
 
 ## Run on Windows
 
@@ -71,6 +71,41 @@ The first accepted payment result before the deadline moves the order from `PEND
 The checkout integration tests run both services on loopback and cover successful, failed, and timed-out payments, concurrent duplicate checkout, signature verification, late webhook delivery, and restart recovery.
 
 
+## Event-driven catalog
+
+The catalog serves `GET /api/stores/:storeId/products` with a JSON object containing a `products` array of `{ "product_id": "...", "available": 5 }` entries. It reads a local SQLite projection and caches serialized responses per store. It does not call inventory on the request path.
+
+Install the Redis client with `npm ci` and run a Redis Streams server on localhost. Keep the stream untrimmed for full replay and enable Redis persistence for durable history. Redis 7+ is recommended for deployment. For a disposable local instance with Docker:
+
+```powershell
+docker run --rm -p 127.0.0.1:6379:6379 redis:7 redis-server --appendonly yes
+```
+
+Run the publisher and catalog in separate terminals. Set `BLINKUT_DB_PATH` in the publisher terminal if inventory uses a custom database path.
+
+```powershell
+node publisher.js
+```
+
+```powershell
+node catalog-server.js
+```
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:3002/api/stores/store-1/products
+```
+
+Both processes accept `BLINKUT_REDIS_URL` and `BLINKUT_INVENTORY_STREAM`. The default stream is `blinkut:inventory:v1`. Use one stream per inventory database. The catalog defaults to `catalog.sqlite` and port 3002. Override them with `BLINKUT_CATALOG_DB_PATH` and `CATALOG_PORT`.
+
+The publisher reads committed SQLite outbox rows in sequence and appends each as a Redis Stream entry with ID `<outbox sequence>-0`. The `event` field contains the JSON envelope `{sequence, event_id, type, payload}`, where `payload` is a JSON string. The stable stream ID permits verification after a lost publish acknowledgment. The publisher resumes from the stream tail and backfills a snapshot for legacy stock that predates the seeded event.
+
+`inventory.stock.seeded` carries `store_id`, `product_id`, and `available`. Reservation events carry the reservation snapshot described above plus the same absolute `available` quantity. The catalog commits its inbox event IDs, projection changes, and stream checkpoint together. A sequence guard keeps an older snapshot from replacing a newer one. A changed product invalidates its store response. The catalog can serve its last committed data if Redis or inventory is unavailable.
+
+To replay without touching the running projection, start a second catalog against the same stream with a fresh `BLINKUT_CATALOG_DB_PATH` and a different `CATALOG_PORT`. It reads from the beginning. Wait for it to catch up before switching traffic.
+
+To run the broker integration test, set `BLINKUT_TEST_REDIS_URL` to a disposable Redis instance and run `npm test`. The test uses its own stream and verifies concurrent publication, duplicate delivery, cached availability changes, replay into an empty projection, and serving the projection after the broker connection closes.
+
+
 ## AI usage log
 
-Codex implemented the inventory and checkout slices and authored and ran their integration tests. Public framework repositories were consulted as references. The implementation was written for Blinkut.
+Codex implemented the inventory, checkout, and catalog slices and authored and ran their integration tests. Public framework repositories were consulted as references. The implementation was written for Blinkut.

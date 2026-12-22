@@ -1,4 +1,3 @@
-import { DatabaseSync } from 'node:sqlite';
 import { openInventory } from './inventory.js';
 
 const [store, product, rawQuantity] = process.argv.slice(2);
@@ -7,12 +6,9 @@ if (!store || !product || !rawQuantity || !Number.isSafeInteger(quantity) || qua
   throw new Error('Usage: node seed.js STORE PRODUCT QUANTITY');
 }
 
-const path = process.env.BLINKUT_DB_PATH ?? 'blinkut.sqlite';
-openInventory(path, 300_000).close();
-const db = new DatabaseSync(path);
+const inventory = openInventory(process.env.BLINKUT_DB_PATH ?? 'blinkut.sqlite', 300_000);
 try {
-  db.prepare('INSERT INTO stock (store_id, product_id, available) VALUES (?, ?, ?)')
-    .run(store, product, quantity);
+  inventory.seed(store, product, quantity);
 } finally {
-  db.close();
+  inventory.close();
 }
