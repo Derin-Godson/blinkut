@@ -2,7 +2,32 @@
 
 Blinkut currently includes inventory, checkout, and an event-driven catalog. The services use Node.js 22.16+ and SQLite in WAL mode. The publisher and catalog use Redis Streams. This version targets same-host development.
 
-## Run on Windows
+## Run the full stack
+
+Install Node.js 22.16+, Redis 7+, and dependencies with `npm ci`. Copy `.env.example` to `.env` and set independent inventory and checkout service tokens and a payment webhook secret. The evaluator's designated webhook secret belongs in the deployment environment.
+
+With Docker and Compose installed, run `docker compose up --build -d`. The gateway is at `http://127.0.0.1:8080`. With an existing local Redis server, start the processes directly with `node --env-file=.env app.js`. Set `BLINKUT_REDIS_URL` if Redis uses another address. The data directory defaults to `data/`.
+
+- `/openapi.json` contains the public API contract.
+- `/ops` displays request rate, error rate, status counts, and latency.
+- `/ops/diagnose?from=<ISO timestamp>&to=<ISO timestamp>` reports checkout status and cause counts for an interval.
+- Start `node ops-mcp.js` in an MCP client over stdio. Set `BLINKUT_OPS_URL` to the gateway URL and call `why_checkout_errors_spiked` with a dated interval and timezone. Diagnostics use the bounded recent gateway history. Structured per-service logs go to stdout when `BLINKUT_LOG_REQUESTS=1`.
+
+## Evaluation and test users
+
+On the evaluation deployment, set `BLINKUT_EVAL_ENABLED=1` and use a fresh store/product pair per run. `POST /api/eval/setup` accepts JSON `{"store_id":"demo-store","product_id":"festival-item","stock":10,"users":2}` and returns `{"users":[{"id":"…","token":"…"}]}`. Send an issued token as `Authorization: Bearer <token>` on reservation, checkout, and order lookup. These are the test logins. Send `Content-Type: application/json`, and use a new `Idempotency-Key` for each new checkout. Use the same key to retry. An optional `BLINKUT_EVAL_KEY` protects setup where the evaluator supports a setup bearer key. The setup route is disabled by default.
+
+The built gateway exposes all five required application endpoints and the fixture endpoint. A bounded per-user rate limit, active-request limit, and FIFO waiting room apply to reservations and checkout. Requests beyond the limit receive `429` with `Retry-After`. Catalog reads bypass this waiting room and use their last local projection during upstream outages.
+
+## Verification and hosting
+
+- Run `npm test` with `BLINKUT_TEST_REDIS_URL` set to a disposable Redis instance for the complete suite.
+- Run `k6 run load-test.k6.js` against an evaluation-enabled stack. Set `BLINKUT_BASE_URL` and, when configured, `BLINKUT_EVAL_KEY`. Defaults are 100 attempts, 50 virtual users and 10 units. The report includes request rate, p95, unexpected errors, sold-out responses, shed requests, and oversell count.
+- For a public evaluation link, deploy Compose on a host with persistent volumes and put an HTTPS reverse proxy in front of gateway port 8080. Keep Redis and the internal service ports private. Configure health checks at `/health`, set the evaluation environment, rerun k6 against that URL, and retain the deployment through the portal's uptime deadline.
+- Current boundaries include one host, mock payment and notification delivery, bounded in-memory admission counters and recent ops history. The shipping notes in `SUBMISSION.md` record what was exercised locally.
+
+
+## Run the inventory service by itself
 
 ```powershell
 $env:BLINKUT_INVENTORY_TOKEN = [guid]::NewGuid().ToString()
@@ -66,7 +91,7 @@ The mock outcome is selected when an order is created. Set `BLINKUT_MOCK_OUTCOME
 
 The signature format is `t=<unix seconds>,v1=<hex HMAC-SHA256>` over the timestamp, a period, and the raw request body. The server rejects a mismatch or a timestamp outside a five-minute window. Supply the evaluator's designated secret through `BLINKUT_WEBHOOK_SECRET` when wiring an evaluation deployment.
 
-The first accepted payment result before the deadline moves the order from `PENDING` into durable `CONFIRMING` or `RELEASING` work. Timeout also enters `RELEASING`. A worker retries the corresponding idempotent inventory operation and then records `CONFIRMED`, `FAILED`, or `TIMED_OUT`. Duplicate or late webhooks cannot reopen an order. The mock moves no funds. This local slice uses a shared service token and does not implement end-user order ownership.
+The first accepted payment result before the deadline moves the order from `PENDING` into durable `CONFIRMING` or `RELEASING` work. Timeout also enters `RELEASING`. A worker retries the corresponding idempotent inventory operation and then records `CONFIRMED`, `FAILED`, or `TIMED_OUT`. Duplicate or late webhooks cannot reopen an order. The mock moves no funds. Checkout trusts the internal gateway credential and enforces ownership on public orders.
 
 The checkout integration tests run both services on loopback and cover successful, failed, and timed-out payments, concurrent duplicate checkout, signature verification, late webhook delivery, and restart recovery.
 
@@ -108,4 +133,4 @@ To run the broker integration test, set `BLINKUT_TEST_REDIS_URL` to a disposable
 
 ## AI usage log
 
-Codex implemented the inventory, checkout, and catalog slices and authored and ran their integration tests. Public framework repositories were consulted as references. The implementation was written for Blinkut.
+Codex implemented the inventory, checkout, catalog, evaluator gateway, notification worker, and operations tooling and authored and ran their integration tests. Public framework repositories were consulted as references. The implementation was written for Blinkut.
