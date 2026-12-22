@@ -1,0 +1,23 @@
+services:
+  redis:
+    image: redis:7
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis:/data
+    restart: unless-stopped
+  blinkut:
+    build: .
+    ports:
+      - "127.0.0.1:8080:8080"
+    env_file: .env
+    environment:
+      PORT: 8080
+      BLINKUT_REDIS_URL: redis://redis:6379
+    volumes:
+      - blinkut:/app/data
+    depends_on:
+      - redis
+    restart: unless-stopped
+volumes:
+  redis:
+  blinkut:

@@ -3,3 +3,4 @@
 *.sqlite-shm
 .env
 node_modules/
+data/
